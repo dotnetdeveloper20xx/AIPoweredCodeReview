@@ -11,7 +11,8 @@
       "Bash(dotnet test:*)",
       "Bash(dotnet restore:*)",
       "Bash(ls:*)",
-      "Bash(dotnet ef migrations add:*)"
+      "Bash(dotnet ef migrations add:*)",
+      "Bash(git add:*)"
     ]
   }
 }
