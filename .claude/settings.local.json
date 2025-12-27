@@ -9,7 +9,9 @@
       "Bash(dotnet build:*)",
       "Bash(chmod:*)",
       "Bash(dotnet test:*)",
-      "Bash(dotnet restore:*)"
+      "Bash(dotnet restore:*)",
+      "Bash(ls:*)",
+      "Bash(dotnet ef migrations add:*)"
     ]
   }
 }
