@@ -1,0 +1,249 @@
+@page "/"
+@using CodeReviewAnalyzer.Shared.Models
+@using Microsoft.AspNetCore.SignalR.Client
+@inject HttpClient Http
+@inject NavigationManager Navigation
+@implements IAsyncDisposable
+
+<PageTitle>Analysis Jobs</PageTitle>
+
+<h1>Code Review Analysis Jobs</h1>
+
+<div class="mb-3">
+    <h3>Create New Job</h3>
+    <div class="row">
+        <div class="col-md-8">
+            <input type="text" class="form-control" @bind="newRepoUrl" placeholder="https://github.com/user/repo" />
+        </div>
+        <div class="col-md-4">
+            <button class="btn btn-primary" @onclick="CreateJob" disabled="@isSubmitting">
+                @(isSubmitting ? "Submitting..." : "Submit Analysis")
+            </button>
+        </div>
+    </div>
+    @if (!string.IsNullOrEmpty(errorMessage))
+    {
+        <div class="alert alert-danger mt-2">@errorMessage</div>
+    }
+    @if (!string.IsNullOrEmpty(successMessage))
+    {
+        <div class="alert alert-success mt-2">@successMessage</div>
+    }
+</div>
+
+<h3>Job Queue</h3>
+
+@if (jobs == null)
+{
+    <p><em>Loading jobs...</em></p>
+}
+else if (!jobs.Any())
+{
+    <p><em>No jobs yet. Create one above!</em></p>
+}
+else
+{
+    <table class="table table-striped">
+        <thead>
+            <tr>
+                <th>Job ID</th>
+                <th>Repository</th>
+                <th>Status</th>
+                <th>Progress</th>
+                <th>Created</th>
+                <th>Duration</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var job in jobs)
+            {
+                <tr>
+                    <td><code>@job.Id.Substring(0, 8)</code></td>
+                    <td>@job.RepositoryUrl</td>
+                    <td>
+                        <span class="badge bg-@GetStatusColor(job.Status)">
+                            @job.Status
+                        </span>
+                    </td>
+                    <td>
+                        <div class="progress">
+                            <div class="progress-bar progress-bar-striped @(job.Status == JobStatus.Running ? "progress-bar-animated" : "")"
+                                 role="progressbar"
+                                 style="width: @job.ProgressPercentage%"
+                                 aria-valuenow="@job.ProgressPercentage"
+                                 aria-valuemin="0" aria-valuemax="100">
+                                @job.ProgressPercentage%
+                            </div>
+                        </div>
+                    </td>
+                    <td>@job.CreatedAt.ToString("HH:mm:ss")</td>
+                    <td>@GetDuration(job)</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+<div class="mt-3">
+    <p>
+        <strong>SignalR Status:</strong>
+        <span class="badge bg-@(isConnected ? "success" : "danger")">
+            @(isConnected ? "Connected" : "Disconnected")
+        </span>
+    </p>
+</div>
+
+@code {
+    private List<AnalysisJob>? jobs;
+    private HubConnection? hubConnection;
+    private string newRepoUrl = "";
+    private string errorMessage = "";
+    private string successMessage = "";
+    private bool isConnected = false;
+    private bool isSubmitting = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadJobs();
+        await InitializeSignalR();
+    }
+
+    private async Task LoadJobs()
+    {
+        try
+        {
+            jobs = await Http.GetFromJsonAsync<List<AnalysisJob>>("api/analysis/jobs");
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Failed to load jobs: {ex.Message}";
+        }
+    }
+
+    private async Task InitializeSignalR()
+    {
+        try
+        {
+            hubConnection = new HubConnectionBuilder()
+                .WithUrl("https://localhost:5001/hubs/job-progress")
+                .WithAutomaticReconnect()
+                .Build();
+
+            hubConnection.On<AnalysisJob>("JobUpdated", (job) =>
+            {
+                if (jobs == null) jobs = new List<AnalysisJob>();
+
+                var existingJob = jobs.FirstOrDefault(j => j.Id == job.Id);
+                if (existingJob != null)
+                {
+                    var index = jobs.IndexOf(existingJob);
+                    jobs[index] = job;
+                }
+                else
+                {
+                    jobs.Insert(0, job);
+                }
+
+                InvokeAsync(StateHasChanged);
+            });
+
+            hubConnection.Reconnecting += (error) =>
+            {
+                isConnected = false;
+                InvokeAsync(StateHasChanged);
+                return Task.CompletedTask;
+            };
+
+            hubConnection.Reconnected += (connectionId) =>
+            {
+                isConnected = true;
+                InvokeAsync(StateHasChanged);
+                return Task.CompletedTask;
+            };
+
+            hubConnection.Closed += (error) =>
+            {
+                isConnected = false;
+                InvokeAsync(StateHasChanged);
+                return Task.CompletedTask;
+            };
+
+            await hubConnection.StartAsync();
+            isConnected = hubConnection.State == HubConnectionState.Connected;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Failed to connect to SignalR: {ex.Message}";
+        }
+    }
+
+    private async Task CreateJob()
+    {
+        if (string.IsNullOrWhiteSpace(newRepoUrl))
+        {
+            errorMessage = "Please enter a repository URL";
+            return;
+        }
+
+        try
+        {
+            isSubmitting = true;
+            errorMessage = "";
+            successMessage = "";
+
+            var response = await Http.PostAsJsonAsync("api/analysis/jobs",
+                new CreateJobRequest { RepositoryUrl = newRepoUrl });
+
+            if (response.IsSuccessStatusCode)
+            {
+                successMessage = "Job created successfully!";
+                newRepoUrl = "";
+                // Job will be added via SignalR update
+            }
+            else
+            {
+                errorMessage = $"Failed to create job: {response.StatusCode}";
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Error: {ex.Message}";
+        }
+        finally
+        {
+            isSubmitting = false;
+        }
+    }
+
+    private string GetStatusColor(JobStatus status) => status switch
+    {
+        JobStatus.Pending => "secondary",
+        JobStatus.Running => "primary",
+        JobStatus.Completed => "success",
+        JobStatus.Failed => "danger",
+        _ => "secondary"
+    };
+
+    private string GetDuration(AnalysisJob job)
+    {
+        if (job.CompletedAt.HasValue)
+        {
+            var duration = job.CompletedAt.Value - job.CreatedAt;
+            return $"{duration.TotalSeconds:F1}s";
+        }
+        else if (job.StartedAt.HasValue)
+        {
+            var duration = DateTime.UtcNow - job.StartedAt.Value;
+            return $"{duration.TotalSeconds:F1}s (running)";
+        }
+        return "-";
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (hubConnection is not null)
+        {
+            await hubConnection.DisposeAsync();
+        }
+    }
+}
